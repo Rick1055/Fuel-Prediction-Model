@@ -1,0 +1,23 @@
+.venv/
+venv/
+env/
+.env
+
+
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+
+.ipynb_checkpoints/
+
+
+.DS_Store
+Thumbs.db
+
+# VS Code settings
+.vscode/
+
+# Docker volumes (if ever stored locally)
+postgres_data/

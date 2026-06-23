@@ -1,0 +1,162 @@
+version: "3.9"
+
+services:
+
+  # ─────────────────────────────────────────────
+  # PostgreSQL — persistent storage for fuel data
+  # ─────────────────────────────────────────────
+  db:
+    image: postgres:16-alpine
+    container_name: fuel_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-fuel_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-fuel_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-fuel_db}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./db/init:/docker-entrypoint-initdb.d     # .sql files here run on first boot
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-fuel_user} -d ${POSTGRES_DB:-fuel_db}"] #pings the database to check if it's ready
+      interval: 10s # check every 10 seconds
+      timeout: 5s   # wait 5 seconds for a response
+      retries: 5    # retry 5 times before marking as unhealthy 
+
+  # Website in Question — EIA (U.S. fuel prices)
+  # Updates: weekly, Tuesdays ~10am ET
+  # Interval: 604800s (7 days)
+
+  scraper_eia:
+    build:
+      context: ./scraper
+      dockerfile: Dockerfile
+    container_name: fuel_scraper_eia
+    restart: on-failure
+    depends_on:
+      db:
+        condition: service_healthy # if the database is healthy, then start the scraper , else wait until the database is ready
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: ${POSTGRES_USER:-fuel_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-fuel_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-fuel_db}
+      SCRAPE_URL: ${EIA_URL:-https://www.eia.gov/petroleum/gasdiesel/}
+      SCRAPE_INTERVAL_SECONDS: ${EIA_SCRAPE_INTERVAL:-604800}
+      SOURCE_NAME: eia
+    volumes:
+      - ./scraper:/app
+      - csv_exports:/app/data/csv
+    working_dir: /app
+    command: python scraper.py
+
+  # Website in Question — PPAC (Indian govt. fuel prices)
+  # Updates: daily at 6am IST
+  # Interval: 86400s (24 hours)
+  
+  scraper_ppac:
+    build:
+      context: ./scraper
+      dockerfile: Dockerfile
+    container_name: fuel_scraper_ppac
+    restart: on-failure
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: ${POSTGRES_USER:-fuel_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-fuel_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-fuel_db}
+      SCRAPE_URL: ${PPAC_URL:-https://ppac.gov.in/retail-selling-price-rsp-of-petrol-diesel-and-domestic-lpg/price-build-up-of-petrol-and-diesel}
+      SCRAPE_INTERVAL_SECONDS: ${PPAC_SCRAPE_INTERVAL:-86400}
+      SOURCE_NAME: ppac
+    volumes:
+      - ./scraper:/app
+      - csv_exports:/app/data/csv
+    working_dir: /app
+    command: python scraper.py
+
+  # Website in Question — World Bank Global Fuel Prices DB
+  # Updates: monthly
+  # Interval: 2592000s (30 days)
+
+  scraper_worldbank:
+    build:
+      context: ./scraper
+      dockerfile: Dockerfile
+    container_name: fuel_scraper_worldbank
+    restart: on-failure
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: ${POSTGRES_USER:-fuel_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-fuel_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-fuel_db}
+      SCRAPE_URL: ${WORLDBANK_URL:-https://datacatalog.worldbank.org/search/dataset/0066829/global-fuel-prices-database}
+      SCRAPE_INTERVAL_SECONDS: ${WORLDBANK_SCRAPE_INTERVAL:-2592000}
+      SOURCE_NAME: worldbank
+    volumes:
+      - ./scraper:/app
+      - csv_exports:/app/data/csv
+    working_dir: /app
+    command: python scraper.py
+
+  # ─────────────────────────────────────────────
+  # Prediction model — reads from Postgres,
+  # outputs predictions (extend as needed)
+  # ─────────────────────────────────────────────
+  model:
+    build:
+      context: ./model
+      dockerfile: Dockerfile
+    container_name: fuel_model
+    restart: on-failure
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: ${POSTGRES_USER:-fuel_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-fuel_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-fuel_db}
+    volumes:
+      - ./model:/app
+      - csv_exports:/app/data/csv
+    working_dir: /app
+    command: python predict.py
+
+  # pgAdmin — optional browser UI for Postgres
+  # Run with: docker compose --profile tools up
+  # Access at http://localhost:5050
+
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    container_name: fuel_pgadmin
+    restart: unless-stopped
+    depends_on:
+      - db
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL:-admin@fuel.local}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD:-admin}
+    ports:
+      - "5050:80"
+    volumes:
+      - pgadmin_data:/var/lib/pgadmin
+    profiles:
+      - tools
+
+volumes:
+  postgres_data:
+    driver: local # Persistent storage for Postgres database
+  pgadmin_data:
+    driver: local # Persistent storage for pgAdmin configuration
+  csv_exports:
+    driver: local # Persistent storage for CSV exports from scrapers
